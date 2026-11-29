@@ -203,28 +203,38 @@ def test_disabled_when_no_smtp_host(monkeypatch):
     assert sink == []  # email_enabled() False -> send_email returns False without recording
 
 
-def test_brand_illustration_is_inlined(monkeypatch):
-    # The unDraw brand art ships as an inline CID part (remote URLs get
-    # blocked by client image privacy), referenced by every framed email.
-    from pathlib import Path as _Path
+def test_brand_illustration_is_a_hosted_url():
+    # The masthead references the PNG served by GET /brand/... (Resend and
+    # other relays strip multipart/related cid: parts -> broken images, so
+    # the email uses a real URL instead).
+    from app.main import app as fastapi_app
+    from fastapi.testclient import TestClient
 
     assert email_mod.BRAND_IMAGE.exists(), "brand asset must ship with the backend"
     html = email_mod.welcome_html("Sam")
-    assert f"cid:{email_mod.BRAND_CID}" in html
-
-    msg = email_mod._build_message("subj", html, "a@b.c")
-    images = [p for p in msg.walk() if p.get_content_type() == "image/png"]
-    assert len(images) == 1
-    assert images[0].get("Content-ID") == f"<{email_mod.BRAND_CID}>"
-    assert images[0].get_payload(decode=True) == email_mod.BRAND_IMAGE.read_bytes()
-
-    # Missing asset -> no cid reference in the HTML (no broken-image icon)
-    # and nothing attached.
-    monkeypatch.setattr(email_mod, "BRAND_IMAGE", _Path("/nonexistent/undraw.png"))
-    html = email_mod.welcome_html("Sam")
+    src = f'{os.environ["APP_ORIGIN"]}{email_mod.BRAND_URL}'
+    assert f'<img src="{src}"' in html
     assert "cid:" not in html
+
+    # The message is plain text+html — no inline attachment anymore.
     msg = email_mod._build_message("subj", html, "a@b.c")
     assert [p for p in msg.walk() if p.get_content_type() == "image/png"] == []
+
+    # The route serves the actual bytes, publicly and cacheably.
+    c = TestClient(fastapi_app)
+    r = c.get(email_mod.BRAND_URL)
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "image/png"
+    assert "max-age" in r.headers.get("cache-control", "")
+    assert r.content == email_mod.BRAND_IMAGE.read_bytes()
+
+
+def test_brand_illustration_hidden_when_asset_missing(monkeypatch):
+    from pathlib import Path as _Path
+
+    monkeypatch.setattr(email_mod, "BRAND_IMAGE", _Path("/nonexistent/undraw.png"))
+    html = email_mod.welcome_html("Sam")
+    assert "<img" not in html  # no broken-image icon, masthead collapses
 
 
 def test_community_name_brands_email_copy(monkeypatch):

@@ -55,27 +55,15 @@ router = APIRouter()
 def _build_message(subject: str, html: str, to_addr: str, text: str | None = None) -> EmailMessage:
     """Assemble the multipart/alternative message (text + html).
 
-    The brand illustration is inlined when the HTML references it (the frame
-    only emits the cid: reference if the file exists). Turning the html
-    alternative into multipart/related keeps it self-contained: remote
-    image URLs would just be blocked by clients' image privacy."""
+    The brand illustration is a hosted URL in the HTML (see _brand_masthead),
+    not an inline cid: part — relays that strip multipart/related (Resend)
+    would otherwise deliver a broken image."""
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = f"{smtp_from_name()} <{smtp_from_address()}>"
     msg["To"] = to_addr
     msg.set_content(text or TEXT_NOTIFICATIONS)
     msg.add_alternative(html, subtype="html")
-    if BRAND_IMAGE.exists() and f"cid:{BRAND_CID}" in html:
-        try:
-            subtype = _IMAGE_SUBTYPES.get(BRAND_IMAGE.suffix.lower(), "png")
-            msg.get_payload()[-1].add_related(
-                BRAND_IMAGE.read_bytes(),
-                maintype="image",
-                subtype=subtype,
-                cid=f"<{BRAND_CID}>",
-            )
-        except OSError:
-            logger.warning("brand image unreadable at %s; sending without it", BRAND_IMAGE)
     return msg
 
 
@@ -136,14 +124,14 @@ def send_email(subject: str, html: str, to_addr: str, text: str | None = None) -
 _TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates" / "email"
 
 # Brand imagery shipped with the backend (backend/assets, /app/assets in the
-# container). Referenced from the HTML by cid:<BRAND_CID> and attached inline
-# by _send_smtp — remote URLs would be blocked by most clients' image
-# privacy, an inline part always renders. Attribution for the unDraw art
-# lives in the app's "About this app" modal (frontend).
+# container) and served publicly at BRAND_URL below. Emails reference the
+# hosted URL rather than an inline cid: part — some relays (notably Resend)
+# strip or ignore multipart/related parts, leaving cid: images broken in the
+# delivered message. Attribution for the unDraw art lives in the app's
+# "About this app" modal (frontend).
 _ASSETS_DIR = Path(__file__).resolve().parent.parent.parent / "assets"
 BRAND_IMAGE = _ASSETS_DIR / "undraw_family_6gj8.png"
-BRAND_CID = "undraw-family"
-_IMAGE_SUBTYPES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".gif": "gif"}
+BRAND_URL = "/brand/undraw-family.png"
 
 # Plain-text (text/plain) counterpart for each email, matching its footer.
 # The right one is passed to send_email() by the email's builder/caller.
@@ -212,7 +200,8 @@ def _brand_masthead() -> _Raw:
     if not BRAND_IMAGE.exists():
         return _Raw("")
     return _Raw(
-        f'<img src="cid:{BRAND_CID}" width="176" alt="{community_brand()}" '
+        f'<img src="{app_origin()}{BRAND_URL}" width="176" '
+        f'alt="{community_brand()}" '
         'style="display: block; margin: 0 auto; padding: 22px 0 0;" />'
     )
 

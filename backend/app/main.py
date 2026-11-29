@@ -91,6 +91,23 @@ async def health():
     return {"status": "ok"}
 
 
+@app.get("/brand/undraw-family.png")
+async def brand_image():
+    """The brand illustration the email mastheads reference by URL. Public
+    (recipients are not logged in) and cacheable — the file only changes on
+    deploy. Mirrors /uploads' missing-file policy so no broken-image icon is
+    ever rendered."""
+    from .routers.email import BRAND_IMAGE
+
+    if not BRAND_IMAGE.exists():
+        return _broken_image_response()
+    return FileResponse(
+        BRAND_IMAGE,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 def _broken_image_response() -> Response:
     """Placeholder served (200) when a requested upload no longer exists.
 
