@@ -30,6 +30,7 @@ const emailing = ref(false);
 
 const members = ref([]);
 const deletingId = ref(null);
+const resettingId = ref(null);
 
 const editOpen = ref(false);
 const editTarget = ref(null);
@@ -96,6 +97,22 @@ function familyBadge(u) {
 function familyAvatar(u) {
   const f = families.byId(u.family_id);
   return f?.avatar_url || null;
+}
+
+async function emailPasswordReset(u) {
+  if (resettingId.value) return;
+  const msg = `Email a brand-new password to ${u.display_name || u.handle}? ` +
+    "Their current password stops working immediately.";
+  if (!confirm(msg)) return;
+  resettingId.value = u.id;
+  try {
+    await api.post(`/api/auth/admin/users/${u.id}/email-password-reset`);
+    toast(`New password emailed to ${u.handle}`, "success");
+  } catch (e) {
+    toast(e.message, "error");
+  } finally {
+    resettingId.value = null;
+  }
 }
 
 async function deleteMember(u) {
@@ -298,6 +315,14 @@ async function copyLink() {
               <td class="muted">{{ lastActiveStr(u.last_active_at) }}</td>
               <td class="actions-col">
                 <div class="row-actions">
+                  <button
+                    class="btn btn-ghost btn-sm"
+                    title="Email this member a new password"
+                    :disabled="resettingId === u.id || deletingId === u.id"
+                    @click="emailPasswordReset(u)"
+                  >
+                    {{ resettingId === u.id ? "Sending…" : "✉️ PW Reset" }}
+                  </button>
                   <button
                     class="btn btn-ghost btn-sm"
                     :disabled="deletingId === u.id"

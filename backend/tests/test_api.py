@@ -121,6 +121,69 @@ def test_profile_update_and_settings():
     assert r.json()["bio"] == "hi"
 
 
+def test_admin_email_password_reset(monkeypatch):
+    sent = []
+    monkeypatch.setattr("app.core.config.email_enabled", lambda: True)
+    monkeypatch.setattr(
+        "app.routers.email.send_password_reset_email",
+        lambda to, name, password, handle: sent.append(
+            {"to": to, "name": name, "password": password, "handle": handle}
+        ) or True,
+    )
+    from app.core.security import verify_password
+    from app.db import SessionLocal
+    from app.models import User
+
+    c = client()
+    admin, _ = make_user(c, "rootpw", as_admin=True)
+    token, bob = make_user(c, "bobby")
+    r = c.patch("/api/auth/me/profile", headers=auth(token), json={"email": "bobby@example.com"})
+    assert r.status_code == 200
+
+    db = SessionLocal()
+    old_hash = db.query(User).filter(User.id == bob["id"]).first().password_hash
+    db.close()
+
+    r = c.post(f"/api/auth/admin/users/{bob['id']}/email-password-reset", headers=auth(admin))
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True, "id": bob["id"], "handle": "bobby", "email_sent": True}
+    assert len(sent) == 1
+    assert sent[0]["to"] == "bobby@example.com"
+    assert sent[0]["name"] == "Bobby"
+
+    db = SessionLocal()
+    new_hash = db.query(User).filter(User.id == bob["id"]).first().password_hash
+    db.close()
+    assert new_hash != old_hash
+    assert verify_password(sent[0]["password"], new_hash)  # the emailed password works
+
+
+def test_admin_email_password_reset_guards(monkeypatch):
+    monkeypatch.setattr("app.core.config.email_enabled", lambda: True)
+    c = client()
+    admin, _ = make_user(c, "rootpw2", as_admin=True)
+    member, usr = make_user(c, "noemail")
+
+    r = c.post(f"/api/auth/admin/users/{usr['id']}/email-password-reset", headers=auth(admin))
+    assert r.status_code == 400 and "no email address" in r.json()["detail"]
+
+    r = c.post("/api/auth/admin/users/999999/email-password-reset", headers=auth(admin))
+    assert r.status_code == 404
+
+    r = c.post(f"/api/auth/admin/users/{usr['id']}/email-password-reset", headers=auth(member))
+    assert r.status_code == 403
+
+
+def test_admin_email_password_reset_requires_smtp(monkeypatch):
+    monkeypatch.delenv("SMTP_HOST", raising=False)
+    monkeypatch.delenv("SMTP_FROM_ADDRESS", raising=False)
+    c = client()
+    admin, _ = make_user(c, "rootpw3", as_admin=True)
+    _, usr = make_user(c, "target3")
+    r = c.post(f"/api/auth/admin/users/{usr['id']}/email-password-reset", headers=auth(admin))
+    assert r.status_code == 400 and "not configured" in r.json()["detail"]
+
+
 def test_user_avatar_processed_to_webp():
     c = client()
     token, user = make_user(c, "carl")

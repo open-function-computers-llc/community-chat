@@ -19,6 +19,10 @@ Subcommands:
     reset-admin-password  recover the admin password (--handle --password --generate)
     reset-password [<id|handle>]  reset any user's password (auto-generated;
                                   omit the target to list members + usage)
+    email-password-reset [<id|handle>]
+                            generate a new password for a member and email it
+                            to their address on file (SMTP must be configured;
+                            omit the target to list members + usage)
     backup-db               back up the DB to chat-<timestamp>.db + prune >30d
     test-email <address>    send a fixed test email to verify SMTP is working
                             (exits 1 + lists required env vars if SMTP unset)
@@ -67,6 +71,7 @@ from app.core.security import hash_password  # noqa: E402
 from app.routers.email import send_email, send_password_reset_email, test_email_html, TEXT_TEST  # noqa: E402
 from app.core.config import community_brand  # noqa: E402
 from app.routers.push import test_push  # noqa: E402
+from app.routers.auth import issue_password_reset  # noqa: E402
 from app.summary import run_summary, SCOPES  # noqa: E402
 from app.models import (  # noqa: E402
     Family,
@@ -689,6 +694,67 @@ def _cmd_backup_db(args) -> int:
 _REQUIRED_SMTP_VARS = ("SMTP_HOST", "SMTP_FROM_ADDRESS")
 
 
+def _cmd_email_password_reset(args) -> int:
+    """Generate a new password for a member and email it to them — the admin
+    side of the forgot-password flow. Omitting the target lists the members
+    + usage, like reset-password."""
+    db = _open()
+    try:
+        if args.handle is None:
+            if args.json:
+                print("Usage: manage.py email-password-reset <id|handle> [--yes] [--json]", file=sys.stderr)
+                return 1
+            print(_render_members(_members_rows(db, include_inactive=False)))
+            print()
+            print("No user specified. To email a password reset, run:")
+            print("    manage.py email-password-reset <id|handle>")
+            print("The member's current password is replaced with a new one and")
+            print("emailed to the address on file (SMTP must be configured).")
+            return 1
+
+        target = _find_user(db, args.handle)
+        if target is None:
+            print(f"Error: no user '{args.handle}'.", file=sys.stderr)
+            return 1
+        if not email_enabled():
+            print("Error: email (SMTP) is not configured.", file=sys.stderr)
+            print("Set the following environment variables, then re-run:", file=sys.stderr)
+            for var in _REQUIRED_SMTP_VARS:
+                print(f"    {var}", file=sys.stderr)
+            print("Or share a password directly: manage.py reset-password <id|handle> --generate", file=sys.stderr)
+            return 1
+        if not target.email or "@" not in target.email:
+            print(f"Error: {target.handle} has no email address on file.", file=sys.stderr)
+            print("Use: manage.py reset-password <id|handle> --generate and share the password.", file=sys.stderr)
+            return 1
+        if not args.yes and not _confirm(
+            f"Email a new password to {target.handle} (id {target.id})? Their current password stops working."
+        ):
+            print("Aborted.")
+            return 1
+
+        _password, sent = issue_password_reset(db, target)
+        if args.json:
+            return _emit(
+                args,
+                f"New password for '{target.handle}' emailed to {target.email}." if sent
+                else "Password replaced, but the email failed to send.",
+                {"ok": sent, "id": target.id, "handle": target.handle, "email_sent": sent},
+            )
+        if sent:
+            print(f"New password for '{target.handle}' (id {target.id}) emailed to {target.email}.")
+            return 0
+        print("The password was replaced, but the email failed to send.", file=sys.stderr)
+        print(
+            "Check the mail configuration, then use manage.py reset-password and "
+            "share a password directly.",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        db.close()
+
+
 def _cmd_test_email(args) -> int:
     """Send a fixed test email to the given address using the configured SMTP.
 
@@ -948,6 +1014,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true", help="Skip confirmation.")
     _add_json(p)
     p.set_defaults(func=_cmd_reset_password)
+
+    p = sub.add_parser(
+        "email-password-reset",
+        help="Generate a new password for a member and email it to them.",
+    )
+    p.add_argument(
+        "handle",
+        nargs="?",
+        help="User id or handle. Omit to print the member list + usage.",
+    )
+    p.add_argument("--yes", action="store_true", help="Skip confirmation.")
+    _add_json(p)
+    p.set_defaults(func=_cmd_email_password_reset)
 
     p = sub.add_parser(
         "backup-db",

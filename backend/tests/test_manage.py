@@ -143,6 +143,59 @@ def test_reset_password_no_target_shows_usage_and_list(tmp_path):
     assert "reset-password <id|handle>" in proc.stdout
 
 
+# --- email-password-reset --------------------------------------------------
+def test_email_password_reset_no_target_lists(tmp_path):
+    proc = _run(tmp_path, ["email-password-reset"])
+    assert proc.returncode == 1
+    assert "email-password-reset <id|handle>" in proc.stdout
+    assert "alice" in proc.stdout
+
+
+def test_email_password_reset_requires_smtp(tmp_path):
+    proc = _run(tmp_path, ["email-password-reset", "alice", "--yes"])
+    assert proc.returncode == 1
+    assert "SMTP_HOST" in proc.stderr
+
+
+def test_email_password_reset_no_email_on_file(tmp_path):
+    proc = _run(
+        tmp_path,
+        ["email-password-reset", "alice", "--yes"],
+        extra_env={"SMTP_HOST": "mailpit", "SMTP_FROM_ADDRESS": "noreply@example.com"},
+    )
+    assert proc.returncode == 1
+    assert "no email address on file" in proc.stderr
+
+
+def test_email_password_reset_unreachable_smtp_still_rotates_password(tmp_path):
+    seeded = textwrap.dedent(
+        """
+        from app.db import Base, SessionLocal, engine
+        from app.models import User
+        Base.metadata.drop_all(engine)
+        Base.metadata.create_all(engine)
+        s = SessionLocal()
+        s.add(User(handle='alice', password_hash='oldhash', email='alice@example.com'))
+        s.commit(); s.close()
+        """
+    )
+    proc = _run(
+        tmp_path,
+        ["email-password-reset", "alice", "--yes"],
+        seed=seeded,
+        extra_env={
+            "SMTP_HOST": "127.0.0.1",
+            "SMTP_PORT": "1",
+            "SMTP_FROM_ADDRESS": "noreply@example.com",
+            "SMTP_TIMEOUT": "2",
+        },
+    )
+    assert proc.returncode == 1
+    assert "failed to send" in proc.stderr
+    stored = _query(tmp_path, "SELECT password_hash FROM users WHERE handle='alice'").fetchone()[0]
+    assert stored != "oldhash"  # the password was replaced regardless
+
+
 def test_reset_password_generate(tmp_path):
     proc = _run(tmp_path, ["reset-password", "alice", "--generate", "--yes"])
     assert proc.returncode == 0, proc.stderr

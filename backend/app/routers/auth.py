@@ -260,6 +260,77 @@ async def admin_update_user(
     return public_user(target)
 
 
+def issue_password_reset(db, target: User) -> tuple[str, bool]:
+    """Replace a member's password with a freshly generated one and email it
+    to the address on file. Returns (password, email_sent). Shared by the
+    admin API endpoint and `manage.py email-password-reset`; the CLI takes
+    this sync path, while the endpoint offloads the SMTP call itself."""
+    from ..seed import generate_password
+    from .email import send_password_reset_email
+
+    password = generate_password()
+    target.password_hash = hash_password(password)
+    db.commit()
+    sent = send_password_reset_email(
+        target.email, target.display_name or target.handle, password, target.handle
+    )
+    return password, sent
+
+
+@router.post("/admin/users/{user_id}/email-password-reset")
+async def admin_email_password_reset(
+    user_id: int,
+    user: User = Depends(require_admin),
+    db=Depends(get_db),
+):
+    """Admin emails a member a brand-new generated password.
+
+    The password is replaced the moment this runs and is only ever delivered
+    to the member's email address — it is never returned to the browser."""
+    from ..core.config import email_enabled
+    from .email import send_password_reset_email
+
+    if not email_enabled():
+        raise HTTPException(
+            status_code=400,
+            detail="Email (SMTP) is not configured on this server. Use "
+                   "manage.py reset-password and share a new password directly.",
+        )
+    target = db.get(User, user_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if not target.is_active:
+        raise HTTPException(status_code=400, detail="This member is deactivated.")
+    if not target.email or "@" not in target.email:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{target.handle} has no email address on file — use "
+                   "manage.py reset-password and share a new password directly.",
+        )
+
+    from ..seed import generate_password
+
+    password = generate_password()
+    target.password_hash = hash_password(password)
+    db.commit()
+    # SMTP is pure network (no session) — safe to leave the loop thread.
+    sent = await asyncio.to_thread(
+        send_password_reset_email,
+        target.email,
+        target.display_name or target.handle,
+        password,
+        target.handle,
+    )
+    if not sent:
+        raise HTTPException(
+            status_code=502,
+            detail="The password was replaced, but the email failed to send. "
+                   "Check the mail configuration, then reset again or share a "
+                   "password via manage.py.",
+        )
+    return {"ok": True, "id": target.id, "handle": target.handle, "email_sent": True}
+
+
 @router.delete("/users/{user_id}")
 async def delete_user(
     user_id: int,
