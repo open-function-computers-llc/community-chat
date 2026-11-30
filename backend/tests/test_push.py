@@ -76,6 +76,36 @@ def test_push_key():
     assert r.json()["public_key"] == "test-public-key"
 
 
+def test_legacy_enabled_column_is_dropped_on_migration():
+    """Databases created before the per-subscription enabled flag was
+    retired still carry the NOT NULL push_subscriptions.enabled column
+    (create_all never drops columns). Without the boot migration, a fresh
+    subscribe INSERT omits the column -> NOT NULL violation -> 500."""
+    from sqlalchemy import inspect as sa_inspect, text
+    from app.seed import _migrate_sqlite
+
+    Base.metadata.drop_all(engine)
+    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(text(
+            "ALTER TABLE push_subscriptions ADD COLUMN enabled BOOLEAN NOT NULL DEFAULT 1"
+        ))
+    cols = lambda: {c["name"] for c in sa_inspect(engine).get_columns("push_subscriptions")}
+    assert "enabled" in cols()
+
+    _migrate_sqlite()
+    assert "enabled" not in cols()
+
+    # The exact flow that was throwing the server error now succeeds.
+    c = TestClient(app)
+    info = _make_user(c, "resub")
+    r = c.post("/api/push/subscribe", headers=auth(info["token"]), json=_sub("https://push.example/resub"))
+    assert r.status_code == 201, r.text
+    db = SessionLocal()
+    assert db.query(PushSubscription).filter_by(user_id=info["user"]["id"]).count() == 1
+    db.close()
+
+
 def test_subscribe_and_unsubscribe():
     c = client()
     info = _make_user(c, "kate2")

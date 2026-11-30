@@ -121,6 +121,19 @@ def _migrate_sqlite() -> None:
                     logger.info("Migration: dropped reactions.dm_message_id")
                 except Exception:
                     logger.warning("Migration: could not drop reactions.dm_message_id (kept)")
+        # push_subscriptions.enabled: the per-subscription on/off flag was
+        # retired (subscriptions are pure transport; the ChannelNotification
+        # matrix decides who is pushed). create_all never drops columns, so
+        # older DBs still carry the NOT NULL column and new subscriptions
+        # fail to insert without it.
+        if "push_subscriptions" in existing_tables:
+            cols = {c["name"] for c in insp.get_columns("push_subscriptions")}
+            if "enabled" in cols:
+                try:
+                    db.execute(text("ALTER TABLE push_subscriptions DROP COLUMN enabled"))
+                    logger.info("Migration: dropped push_subscriptions.enabled")
+                except Exception:
+                    logger.warning("Migration: could not drop push_subscriptions.enabled (kept)")
         db.commit()
     finally:
         db.close()
