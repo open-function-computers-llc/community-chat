@@ -58,6 +58,20 @@ router.beforeEach(async (to) => {
   if (to.meta.requiresAuth && !auth.isAuthenticated) {
     return { name: "login" };
   }
+  // Hydrate the signed-in user BEFORE any view mounts. On a fresh page load
+  // (refresh or deep link) auth.user is null until refreshUser() resolves —
+  // and views that prefill local form state from `me` in onMounted (Settings,
+  // Profile) would otherwise mount blank and stay blank until a remount.
+  // The requiresAdmin check below depends on this too (admin routes bounced
+  // admins to chat on hard refresh while the user was still null).
+  if (auth.isAuthenticated && !auth.user && to.name !== "login") {
+    try {
+      await auth.refreshUser();
+    } catch {
+      // Token is valid but the fetch failed; views handle a null user
+      // (and a 401 would have bounced us to login already).
+    }
+  }
   if (to.meta.requiresAdmin && !auth.user?.is_admin) {
     return { name: "chat" };
   }
