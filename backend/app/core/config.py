@@ -3,7 +3,9 @@
 Centralizes the env vars so they're read in one place. Values are optional;
 callers get sensible defaults (or None when a feature is disabled).
 """
+import logging
 import os
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 def vapid_private_key() -> str | None:
@@ -113,14 +115,30 @@ def summary_enabled() -> bool:
     return os.environ.get("SUMMARY_ENABLED", "1").strip() != "0"
 
 
+def summary_timezone():
+    """The timezone the summary schedule is expressed in (SUMMARY_TZ, an
+    IANA name like America/Los_Angeles). Default UTC; an unparseable value
+    falls back to UTC so a typo can never silence the digests."""
+    name = os.environ.get("SUMMARY_TZ", "UTC").strip() or "UTC"
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        logging.getLogger("chat.config").warning(
+            "SUMMARY_TZ=%r is not a valid IANA timezone; using UTC", name
+        )
+        return ZoneInfo("UTC")
+
+
 def summary_nightly_time() -> tuple[int, int]:
-    """UTC HH:MM the nightly summary runs (default 02:00 UTC ≈ evening US)."""
-    return _hhmm("SUMMARY_NIGHTLY_UTC", "02:00")
+    """HH:MM (in SUMMARY_TZ) the nightly summary runs (default 02:00).
+    Reads the legacy *_UTC names as a fallback."""
+    return _hhmm("SUMMARY_NIGHTLY_TIME", os.environ.get("SUMMARY_NIGHTLY_UTC", "02:00"))
 
 
 def summary_weekly_time() -> tuple[int, int]:
-    """UTC HH:MM the weekly summary runs on its weekday (default 02:30)."""
-    return _hhmm("SUMMARY_WEEKLY_UTC", "02:30")
+    """HH:MM (in SUMMARY_TZ) the weekly summary runs on its weekday
+    (default 02:30). Reads the legacy *_UTC name as a fallback."""
+    return _hhmm("SUMMARY_WEEKLY_TIME", os.environ.get("SUMMARY_WEEKLY_UTC", "02:30"))
 
 
 def summary_weekly_weekday() -> int:

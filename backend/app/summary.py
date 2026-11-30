@@ -12,10 +12,12 @@ network and touches no session. The scheduler runs the collect phase on
 the event-loop thread (sync DB code there is atomic between awaits) and
 hands the send phase to a worker thread.
 
-Operational knobs (env): SUMMARY_ENABLED (0 disables), SUMMARY_NIGHTLY_UTC
-(HH:MM, default 02:00), SUMMARY_WEEKLY_UTC (default 02:30),
-SUMMARY_WEEKLY_WEEKDAY (Python weekday, default 5 = Saturday). A manual
-run is available via `manage.py run-summaries <scope>`.
+Operational knobs (env): SUMMARY_ENABLED (0 disables), SUMMARY_TZ (IANA
+timezone the schedule is expressed in, default UTC — e.g.
+America/Los_Angeles), SUMMARY_NIGHTLY_TIME (HH:MM in SUMMARY_TZ, default
+02:00), SUMMARY_WEEKLY_TIME (default 02:30), SUMMARY_WEEKLY_WEEKDAY (Python
+weekday, default 5 = Saturday). A manual run is available via
+`manage.py run-summaries <scope>`.
 """
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ from .core.config import (
     community_brand,
     summary_enabled,
     summary_nightly_time,
+    summary_timezone,
     summary_weekly_time,
     summary_weekly_weekday,
 )
@@ -240,23 +243,26 @@ def due_scopes(
     now: datetime,
     last_runs: dict[str, str | None],
 ) -> list[str]:
-    """Pure decision: which summary scopes are due at `now` (UTC), given the
-    ISO-date strings of their last successful run. Runs fire once per
-    calendar day once their HH:MM has passed."""
+    """Pure decision: which summary scopes are due at `now`, given the
+    ISO-date strings of their last successful run. All schedule fields
+    (HH:MM, weekday, the once-per-day calendar boundary) are evaluated in
+    SUMMARY_TZ, so a deployment on America/Los_Angeles fires at Pacific
+    wall-clock times year-round, DST included."""
     if not summary_enabled():
         return []
+    local = now.astimezone(summary_timezone())
     due: list[str] = []
-    today = now.date().isoformat()
+    today = local.date().isoformat()
 
     nh, nm = summary_nightly_time()
-    if last_runs.get("nightly") != today and (now.hour, now.minute) >= (nh, nm):
+    if last_runs.get("nightly") != today and (local.hour, local.minute) >= (nh, nm):
         due.append("nightly")
 
     wh, wm = summary_weekly_time()
     if (
-        now.weekday() == summary_weekly_weekday()
+        local.weekday() == summary_weekly_weekday()
         and last_runs.get("weekly") != today
-        and (now.hour, now.minute) >= (wh, wm)
+        and (local.hour, local.minute) >= (wh, wm)
     ):
         due.append("weekly")
     return due
@@ -283,10 +289,11 @@ async def summary_scheduler(tick_seconds: int = 900) -> None:
     sessions on the shared SQLite connection) and only the sends go to a
     worker thread. The run marker persists, so restarts never double-send."""
     logger.info(
-        "Channel Summary scheduler awake (nightly %02d:%02d UTC, weekly %s %02d:%02d UTC)",
+        "Channel Summary scheduler awake (nightly %02d:%02d, weekly %s %02d:%02d, %s)",
         *summary_nightly_time(),
         ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][summary_weekly_weekday()],
         *summary_weekly_time(),
+        summary_timezone().key,
     )
     while True:
         try:
@@ -305,7 +312,7 @@ async def summary_scheduler(tick_seconds: int = 900) -> None:
                 stats = await asyncio.to_thread(deliver_summaries, email_batch, push_batch)
                 db = SessionLocal()
                 try:
-                    _mark_run(db, scope, now.date().isoformat())
+                    _mark_run(db, scope, now.astimezone(summary_timezone()).date().isoformat())
                 finally:
                     db.close()
                 logger.info("Summary %s done: %s", scope, stats)

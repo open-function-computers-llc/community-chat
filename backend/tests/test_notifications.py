@@ -484,6 +484,28 @@ def test_due_scopes_clock():
         os.environ["SUMMARY_ENABLED"] = "0"
 
 
+def test_due_scopes_honors_summary_tz():
+    os.environ["SUMMARY_ENABLED"] = "1"
+    os.environ["SUMMARY_TZ"] = "America/Los_Angeles"
+    try:
+        # 2026-11-07 10:30 UTC = 02:30 PST Saturday -> both digests due.
+        saturday_utc = _dt(year=2026, month=11, day=7, hour=10, minute=30)
+        assert summary_mod.due_scopes(saturday_utc, {}) == ["nightly", "weekly"]
+        # 2026-11-06 10:30 UTC = 02:30 PST *Friday* -> weekly must not fire;
+        # the weekday is judged in Pacific time, not UTC.
+        friday_utc = _dt(year=2026, month=11, day=6, hour=10, minute=30)
+        assert summary_mod.due_scopes(friday_utc, {}) == ["nightly"]
+        # 2026-11-07 09:00 UTC = 01:00 PST Saturday -> before both slots.
+        early_utc = _dt(year=2026, month=11, day=7, hour=9, minute=0)
+        assert summary_mod.due_scopes(early_utc, {}) == []
+        # A bad zone name falls back to UTC rather than silencing digests.
+        os.environ["SUMMARY_TZ"] = "Mars/Phobos"
+        assert summary_mod.due_scopes(saturday_utc, {}) == ["nightly", "weekly"]
+    finally:
+        os.environ["SUMMARY_ENABLED"] = "0"
+        os.environ.pop("SUMMARY_TZ", None)
+
+
 def test_run_marker_persists_across_ticks():
     c = client()  # fresh schema
     db = SessionLocal()

@@ -36,6 +36,11 @@ services:
       # Public origin of the site (deep links / VAPID audience).
       - APP_ORIGIN=${APP_ORIGIN:?APP_ORIGIN is required in production}
       - COMMUNITY_NAME=${COMMUNITY_NAME:-Community Chat}
+      - SUMMARY_TZ=${SUMMARY_TZ:-UTC}
+      - SUMMARY_NIGHTLY_TIME=${SUMMARY_NIGHTLY_TIME:-02:00}
+      - SUMMARY_WEEKLY_TIME=${SUMMARY_WEEKLY_TIME:-02:30}
+      - SUMMARY_WEEKLY_WEEKDAY=${SUMMARY_WEEKLY_WEEKDAY:-5}
+      - SUMMARY_ENABLED=${SUMMARY_ENABLED:-1}
       # Transactional email (SMTP) — real provider, e.g. Resend. Optional:
       # leave these empty to boot the app with email disabled, then add them
       # and recreate the container to turn it on.

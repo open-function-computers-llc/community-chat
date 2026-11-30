@@ -26,6 +26,11 @@ services:
       # Public origin of the site, used as the VAPID audience / deep-link base.
       - APP_ORIGIN=${APP_ORIGIN:-http://localhost:8983}
       - COMMUNITY_NAME=${COMMUNITY_NAME:-Community Chat}
+      - SUMMARY_TZ=${SUMMARY_TZ:-UTC}
+      - SUMMARY_NIGHTLY_TIME=${SUMMARY_NIGHTLY_TIME:-02:00}
+      - SUMMARY_WEEKLY_TIME=${SUMMARY_WEEKLY_TIME:-02:30}
+      - SUMMARY_WEEKLY_WEEKDAY=${SUMMARY_WEEKLY_WEEKDAY:-5}
+      - SUMMARY_ENABLED=${SUMMARY_ENABLED:-1}
       # Transactional email (SMTP). In dev these point at the local Mailpit
       # sink (see .env.local). In production override with your provider
       # (e.g. Resend): SMTP_HOST=smtp.resend.com SMTP_PORT=587
