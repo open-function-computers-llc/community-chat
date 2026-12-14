@@ -334,6 +334,160 @@ def _assign_family(c, handle, family_id):
     db.close()
 
 
+def _three_family_users(c):
+    """Three families with members, plus the family admin who owns them.
+    Returns a dict of tokens/ids: the non-admin creator and members live in
+    family 0/1/2 as marcus+kate2b / igor / jonah."""
+    admin, _ = make_user(c, "greta", as_admin=True)
+    creator, creator_info = make_user(c, "marcus")
+    make_user(c, "igor")
+    make_user(c, "jonah")
+    make_user(c, "kate2b")
+    fams = []
+    for name in ("Gretas", "Igors", "Jonahs"):
+        r = c.post("/api/families", headers=auth(admin), json={"name": name})
+        assert r.status_code == 201, r.text
+        fams.append(r.json()["id"])
+    _assign_family(c, "marcus", fams[0])
+    _assign_family(c, "kate2b", fams[0])
+    _assign_family(c, "igor", fams[1])
+    _assign_family(c, "jonah", fams[2])
+    return {"admin": admin, "creator": creator, "creator_id": creator_info["id"], "fams": fams}
+
+
+def test_create_group_room():
+    from app.db import SessionLocal
+    from app.models import ChannelNotification, User
+
+    c = client()
+    env = _three_family_users(c)
+    fams = env["fams"]
+
+    r = c.post(
+        "/api/dms/group-rooms",
+        headers=auth(env["creator"]),
+        json={"name": "Picnic Crew", "family_ids": fams},
+    )
+    assert r.status_code == 201, r.text
+    room = r.json()
+    assert room["name"] == "Picnic Crew"
+    assert len(room["families_all"]) == 3
+
+    # Shows in the creator's room list with its name.
+    r = c.get("/api/dms/rooms", headers=auth(env["creator"]))
+    listed = [x for x in r.json() if x["id"] == room["id"]]
+    assert len(listed) == 1 and listed[0]["name"] == "Picnic Crew"
+
+    # Messaging works in the new room.
+    r = c.post(f"/api/dms/rooms/{room['id']}", headers=auth(env["creator"]), json={"text": "hi all"})
+    assert r.status_code == 201
+
+    # Every active member of every invited family got immediate email+push.
+    db = SessionLocal()
+    rows = db.query(ChannelNotification).filter(
+        ChannelNotification.room_id == room["id"]
+    ).all()
+    member_ids = {u.id for u in db.query(User).filter(User.family_id.in_(fams)).all()}
+    db.close()
+    assert {r.user_id for r in rows} == member_ids
+    assert all(r.immediate_email and r.immediate_push for r in rows)
+
+
+def test_admin_is_granted_to_every_room():
+    """The admin is the outlier: not part of the family structure, but
+    automatically read/write everywhere, and excluded from creating rooms."""
+    c = client()
+    env = _three_family_users(c)
+    fams = env["fams"]
+
+    r = c.post(
+        "/api/dms/group-rooms",
+        headers=auth(env["creator"]),
+        json={"name": "Picnic Crew", "family_ids": fams},
+    )
+    room_id = r.json()["id"]
+
+    # Admin sees every room (they have no family of their own).
+    r = c.get("/api/dms/rooms", headers=auth(env["admin"]))
+    assert any(x["id"] == room_id for x in r.json())
+    # ...and can read history + post into it.
+    r = c.get(f"/api/dms/rooms/{room_id}", headers=auth(env["admin"]))
+    assert r.status_code == 200
+    r = c.post(f"/api/dms/rooms/{room_id}", headers=auth(env["admin"]), json={"text": "hello from the admin"})
+    assert r.status_code == 201
+    # ...but cannot create rooms.
+    r = c.post(
+        "/api/dms/group-rooms",
+        headers=auth(env["admin"]),
+        json={"name": "Admin Crew", "family_ids": fams},
+    )
+    assert r.status_code == 403
+    # The admin is not enrolled in notifications for rooms they didn't join.
+    from app.db import SessionLocal
+    from app.models import ChannelNotification
+
+    db = SessionLocal()
+    n = db.query(ChannelNotification).filter(
+        ChannelNotification.room_id == room_id,
+        ChannelNotification.user_id == _user_id(c, "greta"),
+    ).count()
+    db.close()
+    assert n == 0
+
+
+def _user_id(c, handle):
+    from app.db import SessionLocal
+    from app.models import User
+
+    db = SessionLocal()
+    u = db.query(User).filter(User.handle == handle).first()
+    uid = u.id
+    db.close()
+    return uid
+
+
+def test_create_group_room_validation():
+    c = client()
+    env = _three_family_users(c)
+    fams = env["fams"]
+    creator = auth(env["creator"])
+    base = {"name": "Picnic Crew", "family_ids": fams}
+
+    for bad_name in ("ab", "Picnic!", "  ", "-abc", "a" * 41):
+        r = c.post("/api/dms/group-rooms", headers=creator, json={**base, "name": bad_name})
+        assert r.status_code == 400, (bad_name, r.text)
+
+    # Two families is not enough.
+    r = c.post("/api/dms/group-rooms", headers=creator, json={**base, "family_ids": fams[:2]})
+    assert r.status_code == 400
+    # Creator's family must be included.
+    r = c.post("/api/dms/group-rooms", headers=creator, json={**base, "family_ids": fams[1:]})
+    assert r.status_code == 400
+    # Unknown family id.
+    r = c.post("/api/dms/group-rooms", headers=creator, json={**base, "family_ids": fams + [99999]})
+    assert r.status_code == 404
+
+    # A user without a family cannot create one.
+    loner_tok, _ = make_user(c, "loner2")
+    r = c.post("/api/dms/group-rooms", headers=auth(loner_tok), json=base)
+    assert r.status_code == 400
+
+
+def test_dm_rooms_name_migration():
+    """Legacy DBs predate dm_rooms.name; the boot migration adds it back."""
+    from sqlalchemy import text
+    from app.db import engine
+    from app.seed import _migrate_sqlite
+
+    client()  # fresh schema
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE dm_rooms DROP COLUMN name"))
+    _migrate_sqlite()
+    with engine.connect() as conn:
+        cols = {r[1] for r in conn.execute(text("PRAGMA table_info(dm_rooms)")).all()}
+    assert "name" in cols
+
+
 def test_family_room_dm():
     c = client()
     admin, _ = make_user(c, "heidi", as_admin=True)

@@ -30,6 +30,8 @@ const metaFamilies = computed(() => {
 
 const myFamilyId = me.value?.family_id;
 
+const roomName = computed(() => chat.rooms.find((r) => r.id === roomId.value)?.name || null);
+
 function scrollToEnd(smooth = true) {
   requestAnimationFrame(() => {
     if (scrollRef.value) {
@@ -91,6 +93,7 @@ onUnmounted(() => {
       <header class="room-header">
         <button class="mobile-toggle" @click="mobileSidebar = true">☰</button>
         <button class="back-btn" @click="router.push('/families')">←</button>
+        <div v-if="roomName" class="room-name">{{ roomName }}</div>
         <div class="room-families">
           <div
             v-for="f in metaFamilies"
@@ -158,6 +161,7 @@ onUnmounted(() => {
 }
 .back-btn:hover { color: var(--text); }
 .room-families { display: flex; gap: 8px; flex-wrap: wrap; }
+.room-name { font-weight: 600; font-size: 15px; }
 .room-family-chip {
   display: inline-flex;
   align-items: center;

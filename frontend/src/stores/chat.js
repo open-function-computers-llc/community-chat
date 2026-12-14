@@ -132,6 +132,14 @@ export const useChatStore = defineStore("chat", {
     async loadRooms() {
       this.rooms = await api.get("/api/dms/rooms");
     },
+    async createGroupRoom(name, familyIds) {
+      const room = await api.post("/api/dms/group-rooms", {
+        name,
+        family_ids: familyIds,
+      });
+      await this.loadRooms();  // server is the source of truth (order, meta)
+      return room;
+    },
     async openRoom(familyId) {
       const room = await api.post("/api/dms/rooms", { family_id: familyId });
       this.roomMeta[room.id] = { families: room.families };

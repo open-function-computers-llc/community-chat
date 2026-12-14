@@ -61,6 +61,12 @@ def _migrate_sqlite() -> None:
                     text("ALTER TABLE invites ADD COLUMN family_id INTEGER REFERENCES families(id)")
                 )
                 logger.info("Migration: added invites.family_id")
+        # dm_rooms.name (multi-family group rooms; None for implicit 2-family rooms)
+        if "dm_rooms" in existing_tables:
+            cols = {c["name"] for c in insp.get_columns("dm_rooms")}
+            if "name" not in cols:
+                db.execute(text("ALTER TABLE dm_rooms ADD COLUMN name VARCHAR(64)"))
+                logger.info("Migration: added dm_rooms.name")
         # families.avatar_url
         if "families" in existing_tables:
             cols = {c["name"] for c in insp.get_columns("families")}

@@ -6,6 +6,7 @@ import { useAuthStore } from "@/stores/auth";
 import { useChatStore } from "@/stores/chat";
 import Avatar from "./Avatar.vue";
 import AboutModal from "./AboutModal.vue";
+import NewRoomModal from "./NewRoomModal.vue";
 
 defineProps({
   mobileOpen: { type: Boolean, default: false },
@@ -20,12 +21,23 @@ const { rooms } = storeToRefs(chat);
 const { me } = storeToRefs(auth);
 const isAdmin = computed(() => !!me.value?.is_admin);
 const showAbout = ref(false);
+const newRoomOpen = ref(false);
 
 function roomLabel(room) {
-  // Show the other family(ies) in the room (excluding the user's own family).
+  // Named group rooms show their name; family rooms list the other
+  // family(ies) (excluding the user's own family).
+  if (room.name) return room.name;
   const others = (room.families || []).filter((f) => f.id !== me.value?.family_id);
   if (!others.length) return "Family room";
   return others.map((f) => f.name).join(" · ");
+}
+
+function roomIcon(room) {
+  return room.name ? "👥" : roomLabel(room) === "Family room" ? "💬" : "🏠";
+}
+
+function onRoomCreated(room) {
+  go("room", room.id);
 }
 
 function isNavActive(name) {
@@ -75,7 +87,15 @@ watch(
     </nav>
 
     <div class="dms-section">
-      <div class="dms-header">Family Rooms</div>
+      <div class="dms-header">
+        <span>Family Rooms</span>
+        <button
+          v-if="!isAdmin"
+          class="new-room-btn"
+          title="Create a group room"
+          @click="newRoomOpen = true"
+        >＋</button>
+      </div>
       <button
         v-for="room in rooms"
         :key="room.id"
@@ -83,7 +103,7 @@ watch(
         :class="{ active: isNavActive('room') && Number(route.params.roomId) === room.id }"
         @click="go('room', room.id)"
       >
-        <span class="room-avatar">{{ roomLabel(room) === "Family room" ? "💬" : "🏠" }}</span>
+        <span class="room-avatar">{{ roomIcon(room) }}</span>
         <div class="dm-info">
           <div class="dm-name">{{ roomLabel(room) }}</div>
           <div class="dm-preview">{{ room.last_message?.text || "No messages yet" }}</div>
@@ -102,6 +122,7 @@ watch(
     </div>
   </aside>
   <AboutModal v-model:open="showAbout" />
+  <NewRoomModal v-model:open="newRoomOpen" @created="onRoomCreated" />
   <button v-if="mobileOpen" class="mobile-overlay" @click="emit('close')"></button>
 </template>
 
@@ -143,6 +164,9 @@ watch(
 .nav-icon { font-size: 16px; width: 20px; text-align: center; }
 .dms-section { flex: 1; padding: 12px 8px; overflow-y: auto; }
 .dms-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
@@ -150,6 +174,17 @@ watch(
   color: var(--text-muted);
   padding: 4px 12px 8px;
 }
+.new-room-btn {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 7px;
+  border-radius: 4px;
+}
+.new-room-btn:hover { color: var(--text); background: var(--bg-hover); }
 .dm-item {
   display: flex;
   align-items: center;

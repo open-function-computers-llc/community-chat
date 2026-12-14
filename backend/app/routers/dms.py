@@ -1,11 +1,12 @@
 import asyncio
+import re
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 
 from ..db import get_db, iso_utc
-from ..models import DmRoom, Family, Reaction, RoomMessage, User
+from ..models import ChannelNotification, DmRoom, DmRoomFamily, Family, Reaction, RoomMessage, User
 from ..core.security import get_current_user
 from ..ws import hub
 from .push import room_push_task
@@ -25,6 +26,10 @@ def _family_public(db, f: Family) -> dict:
 
 
 def _is_member(db, user: User, room: DmRoom) -> bool:
+    # The admin is the outlier: not part of any family structure, but
+    # automatically granted read/write access to every room.
+    if user.is_admin:
+        return True
     if user.family_id is None:
         return False
     return any(f.id == user.family_id for f in room.families)
@@ -91,13 +96,17 @@ def _get_room_or_404(db, room_id: int) -> DmRoom:
 
 @router.get("/rooms")
 async def list_rooms(user: User = Depends(get_current_user), db=Depends(get_db)):
-    """List rooms that include the user's family (rooms they can read/write)."""
-    if user.family_id is None:
+    """List rooms the user can read/write: every room in the deployment for
+    the admin (the outlier, granted to all rooms automatically), otherwise
+    just the rooms that include their family."""
+    query = select(DmRoom)
+    if user.is_admin:
+        pass  # every room
+    elif user.family_id is not None:
+        query = query.join(DmRoom.families).where(Family.id == user.family_id)
+    else:
         return []
-
-    rooms = db.execute(
-        select(DmRoom).join(DmRoom.families).where(Family.id == user.family_id)
-    ).scalars().all()
+    rooms = db.execute(query).scalars().all()
 
     last_q = (
         select(RoomMessage.room_id, func.max(RoomMessage.id))
@@ -114,6 +123,7 @@ async def list_rooms(user: User = Depends(get_current_user), db=Depends(get_db))
         result.append(
             {
                 "id": room.id,
+                "name": room.name,
                 "families": other_families,
                 "families_all": families,
                 "last_message": _message_payload(db, last_msg) if last_msg else None,
@@ -174,6 +184,103 @@ async def open_room(
     return {
         "id": room.id,
         "families": [_family_public(db, f) for f in room.families],
+    }
+
+
+# Group-room names: basic alphanumerics plus a few friendly characters
+# (space, apostrophe, ampersand, period, hyphen), starting AND ending with a
+# letter or number, 3-40 characters total.
+GROUP_ROOM_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 &''.\-]{1,38}[A-Za-z0-9]$")
+
+
+@router.post("/group-rooms", status_code=201)
+async def create_group_room(
+    data: dict,
+    user: User = Depends(get_current_user),
+    db=Depends(get_db),
+):
+    """Create a named group room spanning three or more families.
+
+    The creator's family is always part of it (the UI pre-checks it, and the
+    server enforces it). Every active member of every invited family gets
+    immediate email + push notification rows for the room automatically —
+    digest opt-ins stay a personal choice. Existing rows are never
+    overwritten."""
+    if user.is_admin:
+        raise HTTPException(
+            status_code=403,
+            detail="Admins don't create rooms — they're automatically part of every room.",
+        )
+    if user.family_id is None:
+        raise HTTPException(status_code=400, detail="You are not in a family")
+
+    name = (data.get("name") or "").strip()
+    if not GROUP_ROOM_NAME_RE.match(name):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Room names are 3-40 characters: letters, numbers, spaces, and "
+                "' & . - only, starting and ending with a letter or number."
+            ),
+        )
+
+    raw_ids = data.get("family_ids") or []
+    if not isinstance(raw_ids, list):
+        raise HTTPException(status_code=400, detail="family_ids must be a list")
+    family_ids: list[int] = []
+    for fid in raw_ids:
+        try:
+            fid = int(fid)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="family_ids must be a list")
+        if fid not in family_ids:
+            family_ids.append(fid)
+    if user.family_id not in family_ids:
+        raise HTTPException(status_code=400, detail="The room must include your own family")
+    if len(family_ids) < 3:
+        raise HTTPException(status_code=400, detail="A group room needs at least 3 families")
+    for fid in family_ids:
+        if db.get(Family, fid) is None:
+            raise HTTPException(status_code=404, detail=f"Family {fid} not found")
+
+    room = DmRoom(name=name, created_by=user.id)
+    db.add(room)
+    db.commit()  # get the id for the pivot/notification rows
+
+    for fid in family_ids:
+        db.add(DmRoomFamily(room_id=room.id, family_id=fid))
+
+    member_ids = [
+        r[0]
+        for r in db.execute(
+            select(User.id).where(
+                User.family_id.in_(family_ids), User.is_active == True  # noqa: E712
+            )
+        ).all()
+    ]
+    existing = {
+        r[0]
+        for r in db.execute(
+            select(ChannelNotification.user_id).where(ChannelNotification.room_id == room.id)
+        ).all()
+    }
+    for uid in member_ids:
+        if uid not in existing:
+            db.add(
+                ChannelNotification(
+                    user_id=uid, room_id=room.id, immediate_email=True, immediate_push=True
+                )
+            )
+    db.commit()
+
+    families = [_family_public(db, f) for f in room.families]
+    return {
+        "id": room.id,
+        "name": room.name,
+        "families": [f for f in families if f["id"] != user.family_id],
+        "families_all": families,
+        "last_message": None,
+        "last_at": None,
     }
 
 

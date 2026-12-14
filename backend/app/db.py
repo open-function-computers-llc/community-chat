@@ -252,6 +252,9 @@ class DmRoom(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Display name for multi-family group rooms. None for the implicit
+    # two-family rooms (those are labeled by their families in the UI).
+    name: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     families: Mapped[list["Family"]] = relationship(
         "Family",
