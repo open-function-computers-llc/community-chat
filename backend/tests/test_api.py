@@ -453,7 +453,7 @@ def test_create_group_room_validation():
     creator = auth(env["creator"])
     base = {"name": "Picnic Crew", "family_ids": fams}
 
-    for bad_name in ("ab", "Picnic!", "  ", "-abc", "a" * 41):
+    for bad_name in ("ab", "Picnic@", "  ", "-abc", "a" * 41, "?what"):
         r = c.post("/api/dms/group-rooms", headers=creator, json={**base, "name": bad_name})
         assert r.status_code == 400, (bad_name, r.text)
 
@@ -471,6 +471,11 @@ def test_create_group_room_validation():
     loner_tok, _ = make_user(c, "loner2")
     r = c.post("/api/dms/group-rooms", headers=auth(loner_tok), json=base)
     assert r.status_code == 400
+
+    # ? and ! are welcome — anywhere but the first character.
+    for good_name in ("What's Up?", "Baby Shower!", "Smith-Jones & Co.?", "Wow!!"):
+        r = c.post("/api/dms/group-rooms", headers=creator, json={**base, "name": good_name})
+        assert r.status_code == 201, (good_name, r.text)
 
 
 def test_dm_rooms_name_migration():

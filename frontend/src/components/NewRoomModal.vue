@@ -20,7 +20,7 @@ const { families } = storeToRefs(familiesStore);
 const { me } = storeToRefs(auth);
 
 // Mirrors the server's GROUP_ROOM_NAME_RE.
-const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 &''.-]{1,38}[A-Za-z0-9]$/;
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 &''.!?-]{1,38}[A-Za-z0-9!?]$/;
 
 const name = ref("");
 const selected = ref([]);
@@ -73,7 +73,7 @@ async function save() {
       <label>Room name
         <input v-model="name" maxlength="40" placeholder="e.g. Picnic Planning Crew" />
       </label>
-      <p class="hint">3-40 characters: letters, numbers, spaces, and ' &amp; . - only.</p>
+      <p class="hint">3-40 characters: letters, numbers, spaces, and ' &amp; . - ? ! only.</p>
 
       <div class="family-list">
         <label

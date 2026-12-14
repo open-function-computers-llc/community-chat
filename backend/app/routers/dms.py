@@ -188,9 +188,10 @@ async def open_room(
 
 
 # Group-room names: basic alphanumerics plus a few friendly characters
-# (space, apostrophe, ampersand, period, hyphen), starting AND ending with a
-# letter or number, 3-40 characters total.
-GROUP_ROOM_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 &''.\-]{1,38}[A-Za-z0-9]$")
+# (space, apostrophe, ampersand, period, hyphen, and the question/exclamation
+# marks), starting with a letter or number and ending with one (or a ? / ! —
+# people name rooms "Baby Shower!"), 3-40 characters total.
+GROUP_ROOM_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 &''.!?\-]{1,38}[A-Za-z0-9!?]$")
 
 
 @router.post("/group-rooms", status_code=201)
@@ -220,7 +221,7 @@ async def create_group_room(
             status_code=400,
             detail=(
                 "Room names are 3-40 characters: letters, numbers, spaces, and "
-                "' & . - only, starting and ending with a letter or number."
+                "' & . - ? ! only, starting with a letter or number."
             ),
         )
 
